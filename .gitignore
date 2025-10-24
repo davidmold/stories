@@ -1,0 +1,85 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual Environment
+venv/
+env/
+ENV/
+.venv
+
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb
+
+# Model Checkpoints and Training Outputs
+out-*/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# Data Files (binary tokenized data)
+*.bin
+data/*/train.bin
+data/*/val.bin
+data/*/*.bin
+
+# Large datasets (but keep README files)
+data/public_domain_stories/*.txt
+data/watson_finetune/*.txt
+data/qa_finetune/*.txt
+additional_books/
+
+# Pickle files (metadata can be large)
+*.pkl
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Logs and temporary files
+*.log
+logs/
+wandb/
+.wandb/
+
+# PyTorch compilation cache
+*.pyc
+__pypackages__/
+
+# Testing outputs
+test_results/
+test_*.txt
+comprehension_test_*.txt
+
+# Visualization outputs
+*.png
+*.jpg
+*.jpeg
+*.pdf
+concept_visualization*.png
+
+# Environment variables
+.env
+.env.local
+
+# Large corpus data
+large_corpus/
+*.tar.gz
+*.zip
+
+# OS
+Thumbs.db
+.DS_Store
