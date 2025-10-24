@@ -293,3 +293,30 @@ or
 ```
 python chat.py out-watson/ckpt.pt
 ```
+
+## To Fine Tune on Watson Data
+
+How to Run It (Once OpenWebText Training Finishes)
+Step 1: Prepare the checkpoint
+# Copy your trained OpenWebText model to start fine-tuning
+python finetune_from_pretrained.py out-openwebtext-48m/ckpt.pt out-watson
+Step 2: Fine-tune on Watson conversations
+python train.py config/finetune_watson.py
+This will:
+Take ~5-10 minutes (only 300 iterations)
+Teach the model to speak as Dr. Watson
+Save to out-watson/ckpt.pt
+
+## To Train the 85M model
+🚀 Quick Start
+# Step 1: Pretrain on OpenWebText (~1.5-2 hours)
+python train.py config/train_openwebtext_85m.py
+
+# Step 2: Prepare fine-tuning checkpoint
+python finetune_from_pretrained.py out-openwebtext-85m/ckpt.pt out-watson-85m
+
+# Step 3: Fine-tune on Watson (~10 minutes)
+python train.py config/finetune_watson_85m.py
+
+# Step 4: Test the improved Watson
+python chat.py out-watson-85m/ckpt.pt
