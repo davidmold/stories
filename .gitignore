@@ -79,6 +79,7 @@ concept_visualization*.png
 large_corpus/
 *.tar.gz
 *.zip
+*.pgn
 
 # OS
 Thumbs.dbwww

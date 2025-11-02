@@ -320,3 +320,15 @@ python train.py config/finetune_watson_85m.py
 
 # Step 4: Test the improved Watson
 python chat.py out-watson-85m/ckpt.pt
+
+## To fine tune tinyllama on watson
+🚀 Quick Start
+To fine-tune TinyLlama on Watson:
+# Install missing dependency (if needed)
+pip install accelerate
+
+# Run fine-tuning (~10-15 minutes)
+python finetune_tinyllama_watson.py
+
+# Chat with fine-tuned model
+python chat_huggingface.py out-tinyllama-watson
