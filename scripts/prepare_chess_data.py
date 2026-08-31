@@ -79,9 +79,11 @@ def extract_positions(
                 games_skipped += 1
                 continue
 
-            # Check it's Chess960
-            variant = game.headers.get("Variant", "")
-            if variant != "Chess960" and variant != "From Position":
+            # Accept both Chess960 and standard chess
+            # Standard chess games typically have no Variant header or Variant="Standard"
+            variant = game.headers.get("Variant", "Standard")
+            # Skip other variants (Crazyhouse, etc.) but accept Chess960 and Standard
+            if variant not in ["Chess960", "From Position", "Standard", ""]:
                 games_skipped += 1
                 continue
 

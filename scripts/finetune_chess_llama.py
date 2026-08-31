@@ -1,6 +1,8 @@
 """
 Fine-tune Llama 3.2 3B on Chess960 positions using QLoRA.
 
+EXTENDED CONFIGURATION for better chess understanding (80%+ legal moves target).
+
 This trains the model to:
 1. Play legal chess moves
 2. Exhibit human-like mistakes (ELO 1000-1600)
@@ -8,11 +10,15 @@ This trains the model to:
 4. Respond to skill level conditioning
 
 Hardware requirements:
-- 16GB GPU (RTX 5060 or similar)
-- ~32GB RAM
-- ~20GB disk space
+- A100 40GB: BATCH_SIZE=16 (recommended, ~3-4 hours)
+- RTX 5060 Ti 16GB: BATCH_SIZE=8 (~10 hours)
+- 16GB minimum, ~32GB RAM, ~20GB disk space
 
-Training time: 2-4 hours on 16GB GPU
+Training configuration:
+- 10,000 steps (vs 2,000 in quick config)
+- LoRA R=32 (vs R=8 in quick config)
+- Lower learning rate (1e-4 vs 2e-4)
+- Expected time: ~3-4 hours on A100, ~10 hours on RTX 5060 Ti
 
 Usage:
     python scripts/finetune_chess_llama.py
@@ -27,10 +33,9 @@ from transformers import (
     AutoTokenizer,
     AutoModelForCausalLM,
     BitsAndBytesConfig,
-    TrainingArguments,
 )
 from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
-from trl import SFTTrainer
+from trl import SFTTrainer, SFTConfig
 from datasets import load_dataset
 from huggingface_hub import login
 
@@ -83,24 +88,22 @@ def main():
     # Use TinyLlama (no license required) or Llama 3.2 3B (requires Meta license approval)
     # MODEL_NAME = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"  # No auth needed, good quality
     MODEL_NAME = "meta-llama/Llama-3.2-3B-Instruct"  # License approved!
-    OUTPUT_DIR = "out-chess960-llama3"
+    OUTPUT_DIR = "out-chess960-llama3-extended"
 
     # Data paths
     TRAIN_DATA = "data/chess/train.jsonl"
     VAL_DATA = "data/chess/val.jsonl"
 
-    # Training hyperparameters
-    NUM_EPOCHS = 1  # Start with 1 epoch for testing speed
-    BATCH_SIZE = 2  # Conservative for 4-bit quantization
-    # Choose settings that reduce per-step time (same effective batch = 32)
-    BATCH_SIZE = 8
-    GRADIENT_ACCUM_STEPS = 4
-    LEARNING_RATE = 2e-4
+    # Training hyperparameters - EXTENDED CONFIGURATION FOR BETTER CHESS
+    MAX_STEPS = 10000  # 5x more training (was 2000)
+    BATCH_SIZE = 16  # Larger for A100, keep at 8 for RTX 5060 Ti
+    GRADIENT_ACCUM_STEPS = 2  # Effective batch = 32
+    LEARNING_RATE = 1e-4  # Lower for fine-grained learning (was 2e-4)
     MAX_SEQ_LENGTH = 256  # Short - chess prompts are typically < 200 tokens
 
-    # LoRA configuration (reduced for speed)
-    LORA_R = 8  # Reduced from 32 for faster training
-    LORA_ALPHA = 16
+    # LoRA configuration - IMPROVED FOR CHESS UNDERSTANDING
+    LORA_R = 32  # 4x more capacity (was 8)
+    LORA_ALPHA = 64  # Scale with R (was 16)
     LORA_DROPOUT = 0.05
 
     # System
@@ -201,13 +204,23 @@ def main():
     # Load model
     print("Loading model (this may take a few minutes)...")
     device_map = {"": 0} if torch.cuda.is_available() else None
+
+    # Try to detect if flash_attn is available, otherwise use SDPA
+    try:
+        import flash_attn
+        attn_impl = "flash_attention_2"
+        print("✓ Flash Attention 2 detected")
+    except ImportError:
+        attn_impl = "sdpa"  # PyTorch's built-in scaled dot product attention (still fast!)
+        print("✓ Using SDPA (scaled dot product attention) - still fast!")
+
     model = AutoModelForCausalLM.from_pretrained(
         MODEL_NAME,
         quantization_config=bnb_config,
         device_map=device_map,  # Keep model fully on GPU to avoid CPU offload
         trust_remote_code=True,
-        torch_dtype=compute_dtype,
-        attn_implementation="sdpa",  # Use efficient attention kernels
+        dtype=compute_dtype,  # Changed from torch_dtype to dtype
+        attn_implementation=attn_impl,
     )
 
     # Warn if any module is on CPU (can cause 10s+ steps)
@@ -275,29 +288,9 @@ def main():
     print(f"  Train: {len(dataset['train']):,} samples")
     print(f"  Validation: {len(dataset['validation']):,} samples")
 
-    # Tokenize the dataset
-    print("\nTokenizing dataset...")
-    def tokenize_function(examples):
-        # Tokenize the text
-        tokenized = tokenizer(
-            examples["text"],
-            truncation=True,
-            max_length=MAX_SEQ_LENGTH,
-            padding="max_length",
-            return_tensors=None,
-        )
-        # For causal LM, labels are the same as input_ids
-        tokenized["labels"] = tokenized["input_ids"].copy()
-        return tokenized
-
-    tokenized_dataset = dataset.map(
-        tokenize_function,
-        batched=True,
-        remove_columns=dataset["train"].column_names,
-        desc="Tokenizing",
-    )
-
-    print(f"✓ Dataset tokenized")
+    # NOTE: We don't pre-tokenize here - SFTTrainer will handle it more efficiently
+    # with dynamic batching and packing
+    print(f"✓ Dataset ready (will be tokenized dynamically during training)")
 
     # =========================================================================
     # Training Configuration
@@ -307,24 +300,23 @@ def main():
     print("Training Configuration")
     print("=" * 70)
 
-    # Calculate training steps
-    steps_per_epoch = len(dataset["train"]) // (BATCH_SIZE * GRADIENT_ACCUM_STEPS)
-    total_steps = steps_per_epoch * NUM_EPOCHS
+    # Calculate training info
+    samples_per_step = BATCH_SIZE * GRADIENT_ACCUM_STEPS
+    total_samples_seen = MAX_STEPS * samples_per_step
 
-    print(f"  Epochs: {NUM_EPOCHS}")
+    print(f"  Max steps: {MAX_STEPS:,}")
     print(f"  Batch size (per device): {BATCH_SIZE}")
     print(f"  Gradient accumulation: {GRADIENT_ACCUM_STEPS}")
-    print(f"  Effective batch size: {BATCH_SIZE * GRADIENT_ACCUM_STEPS}")
+    print(f"  Effective batch size: {samples_per_step}")
     print(f"  Learning rate: {LEARNING_RATE}")
-    print(f"  Steps per epoch: ~{steps_per_epoch:,}")
-    print(f"  Total steps: ~{total_steps:,}")
+    print(f"  Total samples processed: ~{total_samples_seen:,}")
     print(f"  Max sequence length: {MAX_SEQ_LENGTH}")
 
-    training_args = TrainingArguments(
+    training_args = SFTConfig(
         output_dir=OUTPUT_DIR,
 
         # Training duration
-        num_train_epochs=NUM_EPOCHS,
+        max_steps=MAX_STEPS,  # Train for fixed number of steps instead of epochs
 
         # Batch sizes
         per_device_train_batch_size=BATCH_SIZE,
@@ -347,10 +339,9 @@ def main():
         # Memory optimization
         gradient_checkpointing=False,  # Disabled for speed (model fits in memory anyway)
 
-        # Dataloader performance
-        dataloader_num_workers=min(8, os.cpu_count() or 1),
+        # Dataloader performance (reduced workers for SFTTrainer with dynamic tokenization)
+        dataloader_num_workers=2,  # Fewer workers - tokenization is fast
         dataloader_pin_memory=True,
-        dataloader_persistent_workers=True,
 
         # Logging
         logging_dir=f"{OUTPUT_DIR}/logs",
@@ -359,11 +350,11 @@ def main():
 
         # Evaluation
         eval_strategy="steps",
-        eval_steps=2000,
+        eval_steps=500,  # Evaluate every 500 steps (~30 min)
 
         # Saving
         save_strategy="steps",
-        save_steps=2000,
+        save_steps=500,  # Save every 500 steps
         save_total_limit=3,  # Keep only 3 checkpoints
         load_best_model_at_end=True,
         metric_for_best_model="eval_loss",
@@ -371,6 +362,11 @@ def main():
         # Misc
         report_to="none",  # Disable wandb (change to "wandb" if you want tracking)
         seed=42,
+
+        # SFT-specific settings
+        max_length=MAX_SEQ_LENGTH,  # Maximum sequence length
+        packing=False,  # Disabled - requires flash_attn to avoid cross-contamination
+        # Note: We use dynamic padding instead (see data_collator below)
     )
 
     # =========================================================================
@@ -381,17 +377,31 @@ def main():
     print("Initializing Trainer")
     print("=" * 70)
 
-    # Use standard Trainer with tokenized dataset
-    from transformers import Trainer
+    # Use SFTTrainer for efficient instruction fine-tuning
+    # Uses dynamic padding to minimize wasted computation (chess moves are short!)
 
-    trainer = Trainer(
-        model=model,
-        args=training_args,
-        train_dataset=tokenized_dataset["train"],
-        eval_dataset=tokenized_dataset["validation"],
+    # Formatting function to extract text from dataset
+    def formatting_func(example):
+        return example["text"]
+
+    # Dynamic padding collator - pads only to the longest sequence in each batch
+    from transformers import DataCollatorForLanguageModeling
+    data_collator = DataCollatorForLanguageModeling(
+        tokenizer=tokenizer,
+        mlm=False,  # Causal LM, not masked LM
     )
 
-    print("✓ Trainer initialized")
+    trainer = SFTTrainer(
+        model=model,
+        args=training_args,
+        train_dataset=dataset["train"],
+        eval_dataset=dataset["validation"],
+        processing_class=tokenizer,
+        formatting_func=formatting_func,
+        data_collator=data_collator,  # Dynamic padding for efficiency
+    )
+
+    print("✓ SFTTrainer initialized with dynamic padding")
     if hasattr(model, "hf_device_map"):
         # Quick device map summary for debugging
         device_summary = {k: str(v) for k, v in list(model.hf_device_map.items())[:5]}
@@ -404,8 +414,11 @@ def main():
     print(f"\n{'=' * 70}")
     print("Starting Training")
     print("=" * 70)
-    print(f"\nExpected time: 2-4 hours on 16GB GPU")
-    print(f"Progress will be logged every 50 steps\n")
+    print(f"\nTraining for {MAX_STEPS:,} steps")
+    print(f"Expected time: ~2 hours ({MAX_STEPS * 3.5 / 3600:.1f}h at 3.5s/step)")
+    print(f"Expected speed: 3-5 seconds per step (dynamic padding)")
+    print(f"Note: Install flash-attn for 2-3x speedup with packing")
+    print(f"Progress will be logged every 5 steps\n")
     print("You can monitor:")
     print(f"  - Training loss (should decrease)")
     print(f"  - Eval loss (should decrease, stay close to train loss)")
